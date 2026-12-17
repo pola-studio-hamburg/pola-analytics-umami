@@ -99,7 +99,7 @@ export async function POST(request: Request) {
     }
 
     // IP block
-    if (await hasBlockedIp(ip)) {
+    if (await hasBlockedIp(ip, websiteId)) {
       return forbidden();
     }
 
