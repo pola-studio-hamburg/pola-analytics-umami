@@ -117,3 +117,15 @@ test('hasBlockedIp: allows traffic when the ASN database cannot be loaded', asyn
 
   await expect(hasBlockedIp('43.156.0.1')).resolves.toBe(false);
 });
+
+test.each([398722, 398705, 398324])('limits the scanner exclusion for AS%i to Pola', async asn => {
+  maxmind.open.mockResolvedValue({
+    get: (ip: string) => ({ autonomous_system_number: ip === '192.0.2.1' ? asn : 15169 }),
+  } as any);
+  for (const id of ['bdc2b630-3023-4961-8969-ca0b462cd08b', 'ae6ce92e-b4ef-429c-8919-83d9d433857a']) {
+    await expect(hasBlockedIp('192.0.2.1', id)).resolves.toBe(true);
+    await expect(hasBlockedIp('192.0.2.2', id)).resolves.toBe(false);
+  }
+  await expect(hasBlockedIp('192.0.2.1', 'another-site')).resolves.toBe(false);
+  await expect(hasBlockedIp('192.0.2.1')).resolves.toBe(false);
+});
