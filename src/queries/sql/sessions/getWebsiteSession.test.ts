@@ -58,3 +58,18 @@ test('keeps custom events out of the ClickHouse native visit duration', async ()
   expect(query).toContain('minIf(min_time, event_type NOT IN (2, 5))');
   expect(query).toContain('ifNull(sum(max_time-min_time), 0)');
 });
+
+test.each(['bdc2b630-3023-4961-8969-ca0b462cd08b', 'ae6ce92e-b4ef-429c-8919-83d9d433857a'])(
+  'matches overview timing for %s but excludes performance',
+  async websiteId => {
+    const pg = await loadModule({ mode: 'prisma' });
+    await pg.getWebsiteSession(websiteId, 'session-1');
+    const query = pg.prismaRawQuery.mock.calls[0][0];
+    expect(query).toContain('min(website_event.created_at) as min_time');
+    expect(query).toContain('max(website_event.created_at) as max_time');
+    expect(query).toContain('and website_event.event_type != 5');
+    const ch = await loadModule({ mode: 'clickhouse' });
+    await ch.getWebsiteSession(websiteId, 'session-1');
+    expect(ch.clickhouseRawQuery.mock.calls[0][0]).toContain('maxIf(max_time, event_type != 5)');
+  },
+);

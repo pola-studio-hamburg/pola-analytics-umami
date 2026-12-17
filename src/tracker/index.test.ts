@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { BeforeSend } from './index';
+import { enablePolaErrors, filterPolaError } from './pola';
 
 afterEach(() => {
   delete (window as Window & { umami?: unknown }).umami;
@@ -943,4 +944,34 @@ test('records LCP and FCP relative to activation for a prerendered page', async 
     .pop()?.payload;
 
   expect(perfPayload).toMatchObject({ fcp: 0, lcp: 300 });
+});
+
+describe('Pola error collection', () => {
+  const studio = 'bdc2b630-3023-4961-8969-ca0b462cd08b';
+  const workspace = 'ae6ce92e-b4ef-429c-8919-83d9d433857a';
+
+  test('matches the website and its exact production domain', () => {
+    expect(enablePolaErrors(studio, 'pola-studio.de')).toBe(true);
+    expect(enablePolaErrors(workspace, 'workspace.pola-studio.de')).toBe(true);
+    expect(enablePolaErrors(workspace, 'workspace.pola-purpose.de')).toBe(true);
+    expect(enablePolaErrors(studio, 'workspace.pola-studio.de')).toBe(false);
+    expect(enablePolaErrors(workspace, 'localhost')).toBe(false);
+    expect(enablePolaErrors('unrelated', 'pola-studio.de')).toBe(false);
+  });
+
+  test('strips private document references after the Workspace hook', () => {
+    const event = {
+      name: 'TypeError',
+      url: '/de/offers/private-reference/?key=private-value',
+      message: 'private-value',
+      stack: 'private-value at https://workspace.pola-studio.de/_astro/app.js:7:2',
+      tags: { account: 'private-value' },
+      id: 'private-id',
+    };
+    const safe = filterPolaError(workspace, event);
+    expect(safe).toMatchObject({ name: 'TypeError', url: '/offers', stack: '    at /_astro/app.js:7:2' });
+    expect(JSON.stringify(safe)).not.toContain('private');
+    expect(filterPolaError(workspace, null)).toBeNull();
+    expect(filterPolaError('unrelated', event)).toBe(event);
+  });
 });

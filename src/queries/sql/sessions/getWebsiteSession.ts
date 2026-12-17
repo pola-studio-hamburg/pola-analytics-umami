@@ -2,6 +2,7 @@ import clickhouse from '@/lib/clickhouse';
 import { EVENT_TYPE } from '@/lib/constants';
 import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
 import prisma from '@/lib/prisma';
+import { isPolaWebsite } from '@/tracker/pola';
 
 const FUNCTION_NAME = 'getWebsiteSession';
 
@@ -14,6 +15,10 @@ export async function getWebsiteSession(...args: [websiteId: string, sessionId: 
 
 async function relationalQuery(websiteId: string, sessionId: string) {
   const { rawQuery, getTimestampDiffSQL } = prisma;
+  // Match getWebsiteStats for the two Pola sites. The WHERE clause excludes performance.
+  const visitTimestamp = isPolaWebsite(websiteId)
+    ? 'website_event.created_at'
+    : `case when website_event.event_type NOT IN (${EVENT_TYPE.customEvent}, ${EVENT_TYPE.performance}) then website_event.created_at end`;
 
   return rawQuery(
     `
@@ -57,8 +62,8 @@ async function relationalQuery(websiteId: string, sessionId: string) {
           session.country,
           session.region,
           session.city,
-          min(case when website_event.event_type NOT IN (${EVENT_TYPE.customEvent}, ${EVENT_TYPE.performance}) then website_event.created_at end) as min_time,
-          max(case when website_event.event_type NOT IN (${EVENT_TYPE.customEvent}, ${EVENT_TYPE.performance}) then website_event.created_at end) as max_time,
+          min(${visitTimestamp}) as min_time,
+          max(${visitTimestamp}) as max_time,
           sum(case when website_event.event_type = ${EVENT_TYPE.pageView} then 1 else 0 end) as views,
           sum(case when website_event.event_type = ${EVENT_TYPE.customEvent} then 1 else 0 end) as events
     from session
@@ -76,6 +81,9 @@ async function relationalQuery(websiteId: string, sessionId: string) {
 
 async function clickhouseQuery(websiteId: string, sessionId: string) {
   const { rawQuery, getDateStringSQL } = clickhouse;
+  const visitFilter = isPolaWebsite(websiteId)
+    ? `event_type != ${EVENT_TYPE.performance}`
+    : `event_type NOT IN (${EVENT_TYPE.customEvent}, ${EVENT_TYPE.performance})`;
 
   return rawQuery(
     `
@@ -116,8 +124,8 @@ async function clickhouseQuery(websiteId: string, sessionId: string) {
               country,
               region,
               city,
-              minIf(min_time, event_type NOT IN (${EVENT_TYPE.customEvent}, ${EVENT_TYPE.performance})) as min_time,
-              maxIf(max_time, event_type NOT IN (${EVENT_TYPE.customEvent}, ${EVENT_TYPE.performance})) as max_time,
+              minIf(min_time, ${visitFilter}) as min_time,
+              maxIf(max_time, ${visitFilter}) as max_time,
               sum(views) as views,
               length(groupArrayArray(event_name)) as events
         from website_event_stats_hourly
