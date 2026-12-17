@@ -1,4 +1,5 @@
 import { createErrorCollector, type ErrorCaptureOptions } from './errors';
+import { enablePolaErrors, filterPolaError } from './pola';
 
 export type { ErrorCaptureOptions } from './errors';
 
@@ -776,9 +777,10 @@ type MetricEntry = PerformanceEntry & {
   let flushPerformance: (() => void) | undefined;
 
   if (!window.umami) {
+    const errorSetting = config('errors');
     const errors = createErrorCollector({
       endpoint,
-      enabled: config('errors') === _true,
+      enabled: errorSetting === null ? enablePolaErrors(website, hostname) : errorSetting === _true,
       disabled: () => !!trackingDisabled(),
       context: getPayload,
       cache: () => cache,
@@ -789,7 +791,8 @@ type MetricEntry = PerformanceEntry & {
       environment: config('environment') || 'production',
       beforeSend: async payload => {
         const callback = getBeforeSend();
-        return typeof callback === 'function' ? callback('error', payload) : payload;
+        const filtered = typeof callback === 'function' ? await callback('error', payload) : payload;
+        return filterPolaError(website, filtered);
       },
     });
     window.umami = {
