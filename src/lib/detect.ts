@@ -6,6 +6,7 @@ import maxmind, { type AsnResponse, type Reader } from 'maxmind';
 import { UAParser } from 'ua-parser-js';
 import { getIpAddress, stripPort } from '@/lib/ip';
 import { safeDecodeURIComponent } from '@/lib/url';
+import { isPolaWebsite } from '@/tracker/pola';
 
 const MAXMIND = 'maxmind';
 const MAXMIND_ASN = 'maxmind-asn';
@@ -148,12 +149,15 @@ export async function getClientInfo(request: Request, payload: Record<string, an
   return { userAgent, browser, os, ip, country, region, city, device };
 }
 
-export async function hasBlockedIp(clientIp: string) {
+// Censys scanner networks only. https://docs.censys.com/docs/opt-out-of-data-collection
+const POLA_SCANNERS = new Set([398722, 398705, 398324]);
+
+export async function hasBlockedIp(clientIp: string, websiteId?: string | null) {
   if (!clientIp) {
     return false;
   }
 
-  return hasIgnoredIp(clientIp) || (await hasIgnoredAsn(clientIp));
+  return hasIgnoredIp(clientIp) || (await hasIgnoredAsn(clientIp, isPolaWebsite(websiteId)));
 }
 
 function getAsnDb(): Promise<Reader<AsnResponse> | null> {
@@ -173,10 +177,10 @@ function getAsnDb(): Promise<Reader<AsnResponse> | null> {
   return globalThis[MAXMIND_ASN];
 }
 
-async function hasIgnoredAsn(clientIp: string) {
+async function hasIgnoredAsn(clientIp: string, filterScanners: boolean) {
   const ignoreAsns = process.env.IGNORE_ASN;
 
-  if (!ignoreAsns) {
+  if (!ignoreAsns && !filterScanners) {
     return false;
   }
 
@@ -192,7 +196,8 @@ async function hasIgnoredAsn(clientIp: string) {
     return false;
   }
 
-  return ignoreAsns.split(',').some(n => Number(n.trim().replace(/^AS/i, '')) === asn);
+  if (filterScanners && POLA_SCANNERS.has(asn)) return true;
+  return !!ignoreAsns && ignoreAsns.split(',').some(n => Number(n.trim().replace(/^AS/i, '')) === asn);
 }
 
 function hasIgnoredIp(clientIp: string) {
