@@ -151,6 +151,13 @@ export async function getClientInfo(request: Request, payload: Record<string, an
 
 // Censys scanner networks only. https://docs.censys.com/docs/opt-out-of-data-collection
 const POLA_SCANNERS = new Set([398722, 398705, 398324]);
+// Censys scan ranges missing from GeoLite2-ASN. Only use when no ASN is known.
+const POLA_SCANNER_RANGES = [
+  '206.168.34.0/24',
+  '2620:96:e000:b0cc:e::/80',
+  '2602:80d:1003::/112',
+  '2602:80d:1004::/112',
+].map(cidr => ipaddr.parseCIDR(cidr));
 
 export async function hasBlockedIp(clientIp: string, websiteId?: string | null) {
   if (!clientIp) {
@@ -193,7 +200,9 @@ async function hasIgnoredAsn(clientIp: string, filterScanners: boolean) {
   const asn = (await getAsnDb())?.get(ip)?.autonomous_system_number;
 
   if (!asn) {
-    return false;
+    if (!filterScanners) return false;
+    const addr = ipaddr.process(ip);
+    return POLA_SCANNER_RANGES.some(range => addr.kind() === range[0].kind() && addr.match(range));
   }
 
   if (filterScanners && POLA_SCANNERS.has(asn)) return true;
