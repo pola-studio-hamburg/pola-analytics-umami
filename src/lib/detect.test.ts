@@ -129,3 +129,22 @@ test.each([398722, 398705, 398324])('limits the scanner exclusion for AS%i to Po
   await expect(hasBlockedIp('192.0.2.1', 'another-site')).resolves.toBe(false);
   await expect(hasBlockedIp('192.0.2.1')).resolves.toBe(false);
 });
+
+test('limits unmapped Censys ranges to the two Pola sites and respects prefix boundaries', async () => {
+  maxmind.open.mockResolvedValue({ get: () => null } as any);
+  const studio = 'bdc2b630-3023-4961-8969-ca0b462cd08b';
+  const workspace = 'ae6ce92e-b4ef-429c-8919-83d9d433857a';
+  for (const ip of ['206.168.34.1', '2620:96:e000:b0cc:e::1', '2602:80d:1003::1', '2602:80d:1004::ffff']) {
+    await expect(hasBlockedIp(ip, studio)).resolves.toBe(true);
+    await expect(hasBlockedIp(ip, workspace)).resolves.toBe(true);
+    await expect(hasBlockedIp(ip, 'another-site')).resolves.toBe(false);
+  }
+  await expect(hasBlockedIp('206.168.33.255', studio)).resolves.toBe(false);
+  await expect(hasBlockedIp('2620:96:e000:b0cc:f::1', workspace)).resolves.toBe(false);
+  await expect(hasBlockedIp('2602:80d:1003::1:0', studio)).resolves.toBe(false);
+});
+
+test('does not exclude a range reassigned to another ASN', async () => {
+  maxmind.open.mockResolvedValue({ get: () => ({ autonomous_system_number: 64500 }) } as any);
+  await expect(hasBlockedIp('206.168.34.1', 'bdc2b630-3023-4961-8969-ca0b462cd08b')).resolves.toBe(false);
+});
