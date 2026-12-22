@@ -1,0 +1,152 @@
+name: Dependabot updates
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: deps-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # Only this unprivileged event builds the PR. No repository secrets or stored credentials.
+  build:
+    name: Dependency build
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install locked dependencies and run the project checks
+        shell: bash
+        env:
+          CI: 'true'
+          NEXT_TELEMETRY_DISABLED: '1'
+          ASTRO_TELEMETRY_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/runtime" --no-audit --no-fund node@22
+          export PATH="$RUNNER_TEMP/runtime/node_modules/.bin:$PATH"
+          node --version
+          test -f package.json
+          pinned=$(node -p "require('./package.json').packageManager || ''")
+          export PATH="$RUNNER_TEMP/pm/node_modules/.bin:$PATH"
+          if [[ -f bun.lock || -f bun.lockb ]]; then
+            [[ "$pinned" =~ ^bun@[0-9]+\.[0-9]+\.[0-9]+$ ]] || pinned=bun@1.4.4
+            npm install --prefix "$RUNNER_TEMP/pm" --no-audit --no-fund "$pinned"
+            pm=bun
+            bun install --frozen-lockfile
+          elif [[ -f pnpm-lock.yaml ]]; then
+            [[ "$pinned" =~ ^pnpm@[0-9]+\.[0-9]+\.[0-9]+ ]] || pinned=pnpm@10
+            npm install --prefix "$RUNNER_TEMP/pm" --no-audit --no-fund "${pinned%%+*}"
+            pm=pnpm
+            pnpm install --frozen-lockfile
+          elif [[ -f yarn.lock ]]; then
+            pm=yarn
+            yarn install --frozen-lockfile
+          else
+            pm=npm
+            npm ci --no-fund --no-audit
+          fi
+          has() { node -e "process.exit(require('./package.json').scripts?.[process.argv[1]] ? 0 : 1)" "$1"; }
+          pnpm run build:docker
+          if has check; then "$pm" run check; fi
+          if has test; then "$pm" run test; fi
+
+  # The trusted event only reads GitHub data and never checks out or runs PR code.
+  inspect:
+    if: >-
+      github.event_name == 'pull_request_target' && github.repository_owner == 'pola-studio-hamburg' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == github.event.repository.default_branch && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 21
+    permissions:
+      actions: read
+      checks: read
+      statuses: read
+      contents: read
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.guard.outputs.ready }}
+    steps:
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        id: meta
+        with:
+          github-token: ${{ github.token }}
+      - name: Check every update and wait for the build of this revision
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          hold() { echo "::notice::$1"; exit 0; }
+          repo="repos/$GITHUB_REPOSITORY"
+          jq -e 'type == "array" and length > 0 and all(.[];
+            (.updateType == "version-update:semver-patch" or .updateType == "version-update:semver-minor") and
+            ([.prevVersion,.newVersion] | all(. == null or . == "" or test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))) and
+            (if (.prevVersion // "") != "" and (.newVersion // "") != "" then
+              (.prevVersion | split(".") | map(tonumber)) as $old |
+              (.newVersion | split(".") | map(tonumber)) as $new |
+              $old[0] == $new[0] and $new > $old else true end)
+          )' <<< "$DEPS" >/dev/null || hold 'Manual version review needed'
+          commit=$(gh api "$repo/commits/$SHA")
+          jq -e '.commit.verification.verified and .author.login == "dependabot[bot]" and
+            (.commit.message | test("[0-9]+\\.[0-9]+\\.[0-9]+[-+]|semver-major") | not)' \
+            <<< "$commit" >/dev/null || hold 'Review signature or prerelease'
+          files=$(gh api --paginate --slurp "$repo/pulls/$PR/files?per_page=100")
+          jq -e 'flatten | length > 0 and all(.[]; .status == "modified" and
+            (.filename | test("^(package\\.json|package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb?)$")))' \
+            <<< "$files" >/dev/null || hold 'Review changed files'
+          if [[ "$GITHUB_REPOSITORY" == */hafn-backend-strapi ]]; then
+            jq -e 'all(.[]; .dependencyName | startswith("@strapi/") | not)' <<< "$DEPS" >/dev/null || hold 'Check local upload patch'
+          fi
+          for attempt in {1..75}; do
+            run=$(gh api "$repo/actions/workflows/dependabot-auto-merge.yml/runs?event=pull_request&head_sha=$SHA&per_page=10" \
+              --jq '.workflow_runs[0] | [.id, .conclusion] | @tsv')
+            read -r run_id result <<< "$run"
+            if [[ "$result" == success && "$run_id" =~ ^[0-9]+$ ]]; then
+              gh api "$repo/actions/runs/$run_id/jobs" | jq -e 'any(.jobs[];
+                .name == "Dependency build" and .conclusion == "success")' >/dev/null || hold 'Build missing'
+              gh api "$repo/pulls/$PR" | jq -e --arg sha "$SHA" '.state == "open" and .draft == false and
+                .head.sha == $sha and .commits == 1 and .user.login == "dependabot[bot]"' >/dev/null || hold 'PR has changed'
+              gh api --paginate --slurp "$repo/commits/$SHA/check-runs?per_page=100" | jq -e 'all(.[].check_runs[];
+                .conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped")' >/dev/null || hold 'Other checks pending or failed'
+              gh api "$repo/commits/$SHA/status" | jq -e '.total_count == 0 or .state == "success"' >/dev/null || hold 'Commit status pending or failed'
+              echo 'ready=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ -n "$result" ]]; then hold 'No green build'; fi
+            sleep 15
+          done
+          hold 'Build still pending'
+
+  merge:
+    needs: inspect
+    if: needs.inspect.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Respect required checks and reviews on this revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto --merge --match-head-commit "$SHA"
