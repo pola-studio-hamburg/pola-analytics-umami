@@ -126,9 +126,24 @@ jobs:
                 .name == "Dependency build" and .conclusion == "success")' >/dev/null || hold 'Build missing'
               gh api "$repo/pulls/$PR" | jq -e --arg sha "$SHA" '.state == "open" and .draft == false and
                 .head.sha == $sha and .commits == 1 and .user.login == "dependabot[bot]"' >/dev/null || hold 'PR has changed'
-              gh api --paginate --slurp "$repo/commits/$SHA/check-runs?per_page=100" | jq -e 'all(.[].check_runs[];
-                .conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped")' >/dev/null || hold 'Other checks pending or failed'
-              gh api "$repo/commits/$SHA/status" | jq -e '.total_count == 0 or .state == "success"' >/dev/null || hold 'Commit status pending or failed'
+              # The target event also reports its own running inspection and waiting merge on the PR.
+              own="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/"
+              suite=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID" --jq '.check_suite_id')
+              jobs=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '[.jobs[].id]')
+              remaining=$(gh api --paginate --slurp "$repo/commits/$SHA/check-runs?per_page=100" |
+                jq -c --arg own "$own" --argjson suite "$suite" --argjson ids "$jobs" '[.[].check_runs[] |
+                  select(.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped") |
+                  select(($suite != null and .check_suite.id == $suite and (.name == "inspect" or .name == "merge")) | not) |
+                  .id as $id | select(($ids | index($id)) == null and ((.details_url // "") | startswith($own) | not)) |
+                  {name, status, conclusion}]')
+              if [[ "$remaining" != '[]' ]]; then
+                jq -e 'any(.[]; .status == "completed")' <<< "$remaining" >/dev/null && hold 'Another check failed'
+                sleep 15
+                continue
+              fi
+              status=$(gh api "$repo/commits/$SHA/status" --jq 'if .total_count == 0 then "success" else .state end')
+              if [[ "$status" == pending ]]; then sleep 15; continue; fi
+              [[ "$status" == success ]] || hold 'Commit status failed'
               echo 'ready=true' >> "$GITHUB_OUTPUT"
               exit 0
             fi
