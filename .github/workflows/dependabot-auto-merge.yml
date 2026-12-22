@@ -58,6 +58,8 @@ jobs:
             npm ci --no-fund --no-audit
           fi
           has() { node -e "process.exit(require('./package.json').scripts?.[process.argv[1]] ? 0 : 1)" "$1"; }
+          docker run -d --rm -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=deps_test postgres:16-alpine
+          export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/deps_test
           pnpm run build:docker
           if has check; then "$pm" run check; fi
           if has test; then "$pm" run test; fi
